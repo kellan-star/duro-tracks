@@ -77,7 +77,7 @@ async function avoma(path, params) {
   const url = new URL(path, AVOMA_BASE);
   if (params) for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
 
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     let res;
     try {
       res = await fetch(url, { headers: { Authorization: `Bearer ${AVOMA_API_KEY}` } });
@@ -275,7 +275,7 @@ async function main() {
   console.log(`[avoma-drive] ${meetings.length} meetings in window`);
 
   const byTeam = {};
-  let uploaded = 0, skipped = 0, noContent = 0, offTeam = 0;
+  let uploaded = 0, skipped = 0, noContent = 0, offTeam = 0, fetchErrors = 0;
 
   for (const m of meetings) {
     const uuid = m.uuid;
@@ -296,9 +296,17 @@ async function main() {
 
     // Not already stored — now fetch content. Only create folders if we get some,
     // so meetings with no transcript don't leave empty account folders behind.
-    let content = await fetchTranscript(uuid);
-    let suffix = "";
-    if (!content) { content = await fetchNotes(uuid, fromISO, toISO); suffix = ".notes"; }
+    // A transient Avoma failure on one meeting must NOT abort the whole sync —
+    // log it, count it, and move on.
+    let content, suffix = "";
+    try {
+      content = await fetchTranscript(uuid);
+      if (!content) { content = await fetchNotes(uuid, fromISO, toISO); suffix = ".notes"; }
+    } catch (e) {
+      fetchErrors++;
+      console.log(`[avoma-drive] skip ${uuid}: Avoma fetch failed — ${e instanceof Error ? e.message : e}`);
+      continue;
+    }
     if (!content) { noContent++; continue; }
 
     const teamId = await ensureSubfolder(drive, GDRIVE_FOLDER_ID, team);
@@ -320,7 +328,7 @@ async function main() {
     await sleep(150); // gentle pacing to stay under Drive's per-user write rate limit
   }
 
-  console.log(`[avoma-drive] done. uploaded=${uploaded} skipped(existing)=${skipped} no-transcript=${noContent}${ONLY_CONFIGURED_TEAMS ? ` off-team=${offTeam}` : ""}`);
+  console.log(`[avoma-drive] done. uploaded=${uploaded} skipped(existing)=${skipped} no-transcript=${noContent}${ONLY_CONFIGURED_TEAMS ? ` off-team=${offTeam}` : ""}${fetchErrors ? ` fetch-errors=${fetchErrors}` : ""}`);
   console.log(`[avoma-drive] uploaded by team: ${JSON.stringify(byTeam)}`);
 }
 
